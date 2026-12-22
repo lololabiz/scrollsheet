@@ -97,7 +97,7 @@ export function useDragEngine({
     // text selection stays possible — the first decisive move picks the
     // winner by axis: along the gesture axis the sheet drags, across it the
     // selection proceeds and the press never becomes a drag.
-    let pending: { id: number; x: number; y: number; t: number } | null = null;
+    let pending: { id: number; x: number; y: number; t: number; nested?: boolean } | null = null;
     let startPos = 0;
     let startRevealed = 0;
     // sequentialDetents: the detent nearest to where this drag session
@@ -534,6 +534,38 @@ export function useDragEngine({
       if (!onHandle && !(target && panel.contains(target))) return;
       // handleOnly: same idea, narrower — only the handle itself is exempt.
       if (ctxRef.current.handleOnly && !onHandle) return;
+      const nestedScroller = target?.closest("[data-scrollsheet-nested-scroll]");
+      const touchLike = event.pointerType === "touch" || event.pointerType === "pen";
+      if (
+        !onHandle &&
+        touchLike &&
+        ctxRef.current.modal === false &&
+        ctxRef.current.side === "bottom" &&
+        nestedScroller instanceof HTMLElement
+      ) {
+        if (nestedScroller.scrollTop <= 0) {
+          pending = {
+            id: event.pointerId,
+            x: event.clientX,
+            y: event.clientY,
+            t: performance.now(),
+            nested: true,
+          };
+        }
+        return;
+      }
+      if (
+        !onHandle &&
+        touchLike &&
+        ctxRef.current.modal === false &&
+        target?.closest("button") &&
+        !target.closest(
+          "input, textarea, select, [contenteditable], [data-scrollsheet-no-drag], [data-vaul-no-drag]",
+        )
+      ) {
+        pending = { id: event.pointerId, x: event.clientX, y: event.clientY, t: performance.now() };
+        return;
+      }
       if (!onHandle) {
         if (target?.closest(NO_DRAG_SELECTOR)) return;
         if (isAtMaxWithInternalScroll()) return;
@@ -669,6 +701,10 @@ export function useDragEngine({
         const crossDelta = Math.abs(
           geometry.axis === "y" ? event.clientX - pending.x : event.clientY - pending.y,
         );
+        if (pending.nested && event.clientY < pending.y - 6) {
+          pending = null;
+          return;
+        }
         if (axisDelta > 6 && axisDelta >= crossDelta) {
           // Sheet wins: drop whatever selection the press started and run
           // the session from the original press point so nothing jumps.
@@ -718,6 +754,16 @@ export function useDragEngine({
       while (samples.length > 2 && now - samples[0]!.t > DRAG_VELOCITY_WINDOW_MS) samples.shift();
     };
 
+    const onTouchStart = (event: TouchEvent) => {
+      if (
+        dragging &&
+        ctxRef.current.modal === false &&
+        !targetOf(event)?.closest("[data-scrollsheet-handle]")
+      ) {
+        event.preventDefault();
+      }
+    };
+
     // Capture phase, ahead of the track's own light-dismiss click handler —
     // stopping propagation here keeps a post-drag click from ever reaching it.
     const onClickCapture = (event: MouseEvent) => {
@@ -732,6 +778,7 @@ export function useDragEngine({
     // retargets its moves/ups to the handle, whose bubble path also skips
     // the panel. The gate keeps the effective surface identical for
     // everything else.
+    dialog.addEventListener("touchstart", onTouchStart, { passive: false });
     dialog.addEventListener("pointerdown", onPointerDown);
     dialog.addEventListener("pointermove", onPointerMove);
     dialog.addEventListener("pointerup", endDrag);
@@ -743,6 +790,7 @@ export function useDragEngine({
     track.addEventListener("wheel", onWheel, { passive: true });
     return () => {
       if (snapSuspended) track.style.scrollSnapType = "";
+      dialog.removeEventListener("touchstart", onTouchStart);
       dialog.removeEventListener("pointerdown", onPointerDown);
       dialog.removeEventListener("pointermove", onPointerMove);
       dialog.removeEventListener("pointerup", endDrag);
